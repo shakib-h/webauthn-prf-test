@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebAuthn PRF Test</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; padding: 2rem; max-width: 800px; margin: 0 auto; background: #f9fafb; color: #111827; }
+        .card { background: white; padding: 1.5rem; border-radius: 0.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin-bottom: 1rem; }
+        button { background: #0d9488; color: white; border: none; padding: 0.5rem 1rem; border-radius: 0.375rem; cursor: pointer; font-weight: 500; }
+        button:hover { background: #0f766e; }
+        pre { background: #f3f4f6; padding: 1rem; border-radius: 0.375rem; overflow-x: auto; font-size: 0.875rem; color: #1f2937; }
+        .success { color: #15803d; font-weight: 600; }
+        .error { color: #b91c1c; font-weight: 600; }
+        h1 { color: #111827; }
+    </style>
+</head>
+<body>
+    <h1>WebAuthn PRF Extension Demo</h1>
+    
+    <div class="card">
+        <h3>1. Check Support</h3>
+        <p id="support-status">Checking PRF support...</p>
+    </div>
+
+    <div class="card">
+        <h3>2. Register Passkey (with PRF)</h3>
+        <p>This creates a new Passkey and passes a salt to the authenticator.</p>
+        <button id="register-btn">Register Passkey</button>
+        <pre id="register-log">Awaiting action...</pre>
+    </div>
+
+    <div class="card">
+        <h3>3. Authenticate (Derive Key)</h3>
+        <p>This uses the Passkey to authenticate and applies the same salt to deterministically derive the 32-byte encryption key.</p>
+        <button id="auth-btn">Authenticate & Derive Key</button>
+        <pre id="auth-log">Awaiting action...</pre>
+    </div>
+
+    <script>
+        // Utility to convert ArrayBuffer to Hex String for display
+        function buf2hex(buffer) {
+            return Array.prototype.map.call(new Uint8Array(buffer), x => ('00' + x.toString(16)).slice(-2)).join('');
+        }
+
+        // Generate a random 32-byte salt (in a real app, this is tied to the user and stored on the server)
+        // For testing, we use a static salt so we can reload the page and still derive the same key.
+        const staticSalt = new Uint8Array([
+            1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
+            17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+        ]);
+        
+        let credentialId = null;
+
+        // 1. Check Support
+        async function checkSupport() {
+            const statusEl = document.getElementById('support-status');
+            if (window.PublicKeyCredential) {
+                // Check if PRF is supported by the browser
+                // Note: The authenticator itself also needs to support PRF, which we only know upon registration.
+                statusEl.innerHTML = '<span class="success">✓ WebAuthn is supported by this browser.</span>';
+            } else {
+                statusEl.innerHTML = '<span class="error">✗ WebAuthn is NOT supported.</span>';
+            }
+        }
+        checkSupport();
+
+        // 2. Register
+        document.getElementById('register-btn').addEventListener('click', async () => {
+            const logEl = document.getElementById('register-log');
+            logEl.textContent = 'Prompting for Passkey registration...';
+            try {
+                const publicKey = {
+                    challenge: crypto.getRandomValues(new Uint8Array(32)),
+                    rp: { name: "WebAuthn PRF Test", id: window.location.hostname },
+                    user: {
+                        id: crypto.getRandomValues(new Uint8Array(16)),
+                        name: "testuser@example.com",
+                        displayName: "Test User"
+                    },
+                    pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+                    authenticatorSelection: { userVerification: "required" },
+                    // PRF EXTENSION: We send an "eval" object with a salt during creation.
+                    // This verifies if the authenticator supports PRF and establishes the baseline.
+                    extensions: {
+                        prf: {
+                            eval: { first: staticSalt }
+                        }
+                    }
+                };
+
+                const credential = await navigator.credentials.create({ publicKey });
+                console.log(credential);
+
+                const extensions = credential.getClientExtensionResults();
+                console.log("Creation Extensions:", extensions);
+
+                if (extensions.prf && extensions.prf.enabled) {
+                    credentialId = credential.rawId;
+                    logEl.innerHTML = `<span class="success">Passkey registered successfully!</span>\n\n` +
+                                      `Credential ID (hex): ${buf2hex(credentialId)}\n` +
+                                      `PRF Support: <span class="success">Enabled</span>`;
+                    
+                    // If results contain the PRF output right away (some authenticators do this on create)
+                    if (extensions.prf.results && extensions.prf.results.first) {
+                         logEl.innerHTML += `\n\nDerived 32-byte Key (Hex): ${buf2hex(extensions.prf.results.first)}`;
+                    }
+                } else {
+                    logEl.innerHTML = `<span class="error">Passkey created, but the Authenticator DOES NOT support PRF.</span>\n` + 
+                                      `Extensions returned: ${JSON.stringify(extensions)}`;
+                }
+            } catch (err) {
+                console.error(err);
+                logEl.innerHTML = `<span class="error">Error: ${err.message}</span>`;
+            }
+        });
+
+        // 3. Authenticate & Derive
+        document.getElementById('auth-btn').addEventListener('click', async () => {
+            const logEl = document.getElementById('auth-log');
+            if (!credentialId) {
+                logEl.innerHTML = `<span class="error">Please register a passkey first (so we have the credentialId in memory).</span>`;
+                return;
+            }
+
+            logEl.textContent = 'Prompting for Passkey authentication...';
+            try {
+                const publicKey = {
+                    challenge: crypto.getRandomValues(new Uint8Array(32)),
+                    rpId: window.location.hostname,
+                    allowCredentials: [{
+                        type: "public-key",
+                        id: credentialId
+                    }],
+                    userVerification: "required",
+                    // PRF EXTENSION: Evaluate the same salt to get the deterministic output
+                    extensions: {
+                        prf: {
+                            eval: { first: staticSalt }
+                        }
+                    }
+                };
+
+                const assertion = await navigator.credentials.get({ publicKey });
+                const extensions = assertion.getClientExtensionResults();
+                
+                if (extensions.prf && extensions.prf.results && extensions.prf.results.first) {
+                    const derivedKeyBuffer = extensions.prf.results.first;
+                    const hexKey = buf2hex(derivedKeyBuffer);
+                    
+                    logEl.innerHTML = `<span class="success">Authentication successful!</span>\n\n` +
+                                      `<strong>Derived 32-byte Encryption Key (Hex):</strong>\n<span class="success">${hexKey}</span>\n\n` +
+                                      `Notice this key is always the exact same for this passkey and this salt.\n` + 
+                                      `You can now use this symmetric key to encrypt/decrypt the vault!`;
+                } else {
+                    logEl.innerHTML = `<span class="error">Authentication succeeded, but PRF results were missing.</span>\n` + 
+                                      `Extensions returned: ${JSON.stringify(extensions)}`;
+                }
+            } catch (err) {
+                console.error(err);
+                logEl.innerHTML = `<span class="error">Error: ${err.message}</span>`;
+            }
+        });
+    </script>
+</body>
+</html>
