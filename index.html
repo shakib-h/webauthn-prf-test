@@ -50,7 +50,10 @@
             17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
         ]);
         
-        let credentialId = null;
+        // Read credentialId from localStorage if it exists
+        let credentialId = localStorage.getItem('prfTestCredentialId') 
+            ? new Uint8Array(localStorage.getItem('prfTestCredentialId').match(/.{1,2}/g).map(byte => parseInt(byte, 16))).buffer 
+            : null;
 
         // 1. Check Support
         async function checkSupport() {
@@ -97,6 +100,7 @@
 
                 if (extensions.prf && extensions.prf.enabled) {
                     credentialId = credential.rawId;
+                    localStorage.setItem('prfTestCredentialId', buf2hex(credentialId));
                     logEl.innerHTML = `<span class="success">Passkey registered successfully!</span>\n\n` +
                                       `Credential ID (hex): ${buf2hex(credentialId)}\n` +
                                       `PRF Support: <span class="success">Enabled</span>`;
